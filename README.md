@@ -21,9 +21,9 @@ curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install
 
 1. 把 buildq 本体装到 `~/.local/share/buildq/`，并在 `~/.local/bin/buildq` 放一个命令链接。
 2. 本机有 `claude` 命令的，给 Claude Code 装插件，新开的会话生效。
-3. 本机有 `codex` 命令的，给 Codex 装插件。
+3. 本机有 `codex` 命令或 Codex 桌面版的，给 Codex 装插件（只装了桌面版时用桌面版自带的命令）。
 
-**Codex 还要手动点一次**：打开 Codex 桌面版「设置 → 钩子」，找到 Build Queue，点「全部信任」。没信任前钩子不执行，也没有任何提示。
+**Codex 还要手动信任一次**：打开 Codex 桌面版「设置 → 钩子」，找到 Build Queue，点「全部信任」。只用命令行的，运行 `codex` 进入交互界面，输入 `/hooks` 信任 Build Queue 的钩子。两处共用一份信任记录，任选一处做一次即可。没信任前钩子不执行，桌面版里也没有任何提示。
 
 - Codex 里只列出 3 个钩子（调用前、调用后、一轮结束），这是正常的：Codex 不支持「调用失败后」这个事件，调用失败时名额最迟在这一轮结束时归还。
 - 弹窗顶部「Hook 在沙盒外运行」是 Codex 对所有命令钩子的统一提示。如果还显示「此源有 1 个钩子加载问题」，展开看原文：提到 `~/.codex/hooks.json` 和 `config.toml` 同时有钩子的，是你自己的用户配置问题，与本插件无关。
@@ -42,6 +42,8 @@ curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install
 codex plugin marketplace add buildq-dev/build-queue
 codex plugin add build-queue@build-queue
 ```
+
+只装了 Codex 桌面版、终端里没有 `codex` 命令的，把上面的 `codex` 换成桌面版自带的命令，例如 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`（App 名称可能是 Codex.app）。
 
 只装插件、没跑安装脚本时，钩子一律放行，队列不起作用。
 

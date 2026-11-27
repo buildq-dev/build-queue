@@ -107,7 +107,30 @@ else:
     say "  /plugin install ${PLUGIN}"
   fi
 fi
-if command -v codex >/dev/null 2>&1; then
+# 只装了 Codex 桌面版的机器上 PATH 里没有 codex 命令，用桌面版自带的那个（读写同一个 ~/.codex）
+find_codex() {
+  if type -P codex >/dev/null 2>&1; then
+    type -P codex; return
+  fi
+  local app bin
+  for app in "$HOME/Applications/Codex.app" "$HOME/Applications/ChatGPT.app" \
+             "/Applications/Codex.app" "/Applications/ChatGPT.app" \
+             "$(mdfind "kMDItemCFBundleIdentifier == 'com.openai.codex'" 2>/dev/null | head -1)"; do
+    bin="${app}/Contents/Resources/codex-cli/bin/codex"
+    if [ -n "${app}" ] && [ -x "${bin}" ]; then
+      printf '%s\n' "${bin}"; return
+    fi
+  done
+}
+CODEX_BIN=$(find_codex || true)
+codex() { "${CODEX_BIN}" "$@"; }
+# 给用户看的手动命令：PATH 里有 codex 就写 codex，否则写桌面版自带命令的完整路径
+if [ -n "${CODEX_BIN}" ] && [ "$(type -P codex 2>/dev/null)" = "${CODEX_BIN}" ]; then
+  CODEX_SHOW=codex
+else
+  CODEX_SHOW="\"${CODEX_BIN}\""
+fi
+if [ -n "${CODEX_BIN}" ]; then
   installed_any=1
   if ! out=$(codex plugin marketplace add "${MARKETPLACE}" 2>&1); then
     case "${out}" in
@@ -122,19 +145,20 @@ if command -v codex >/dev/null 2>&1; then
   codex plugin marketplace upgrade build-queue >/dev/null 2>&1 || true
   if out=$(codex plugin add "${PLUGIN}" 2>&1); then
     say "Codex：插件 ${PLUGIN} 已是最新"
-    say "Codex 还差一步：打开 Codex 桌面版「设置 → 钩子」，找到 Build Queue，点「全部信任」。"
-    say "  没信任前钩子不执行。只需要点一次，以后 buildq upgrade 不用再点。"
+    say "Codex 还差一步：打开 Codex 桌面版「设置 → 钩子」，找到 Build Queue，点「全部信任」；"
+    say "  只用命令行的，运行 codex 进入交互界面，输入 /hooks 信任 Build Queue 的钩子。"
+    say "  没信任前钩子不执行。两处任选一处，只需要做一次，以后 buildq upgrade 不用再做。"
   else
     say "Codex：插件没装上，原因："
     printf '%s\n' "${out}" | tail -5 | sed 's/^/  /'
     say "  请手动执行（以前装过同名插件的，先执行前两条）："
-    say "  codex plugin remove ${PLUGIN}"
-    say "  codex plugin marketplace remove build-queue"
-    say "  codex plugin marketplace add ${MARKETPLACE}"
-    say "  codex plugin add ${PLUGIN}"
+    say "  ${CODEX_SHOW} plugin remove ${PLUGIN}"
+    say "  ${CODEX_SHOW} plugin marketplace remove build-queue"
+    say "  ${CODEX_SHOW} plugin marketplace add ${MARKETPLACE}"
+    say "  ${CODEX_SHOW} plugin add ${PLUGIN}"
   fi
 fi
 if [ "${installed_any}" = "0" ]; then
-  say "没找到 claude 或 codex 命令：buildq 本体已装好，装完 Claude Code / Codex 后再运行一次本脚本即可装插件。"
+  say "没找到 Claude Code 或 Codex（claude、codex 命令和 Codex 桌面版都没有）：buildq 本体已装好，装完 Claude Code / Codex 后再运行一次本脚本即可装插件。"
 fi
 path_hint

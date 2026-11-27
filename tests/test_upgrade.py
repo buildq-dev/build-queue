@@ -198,6 +198,7 @@ case "$*" in
       echo "marketplace already added from a different source"; exit 1
     fi;;
   "plugin marketplace remove"*) touch "$FAKE_LOG.removed";;
+  "plugin add"*) [ -n "$FAKE_CODEX_ADD_FAIL" ] && { echo "add boom"; exit 1; };;
 esac
 exit 0
 """
@@ -271,6 +272,34 @@ exit 0
         self.assertIn("codex plugin remove build-queue@build-queue", calls)
         self.assertIn("codex plugin marketplace remove build-queue", calls)
         self.assertIn("Codex：插件 build-queue@build-queue 已是最新", p.stdout)
+
+    def test_install_script_uses_codex_bundled_in_desktop_app(self):
+        # 只装了 Codex 桌面版：PATH 里没有 codex，用 App 里自带的命令
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        env = self._fake_hosts(home)
+        fake = os.path.join(self.tmp, "fakebin")
+        bundled_dir = os.path.join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin")
+        os.makedirs(bundled_dir)
+        bundled = os.path.join(bundled_dir, "codex")
+        os.rename(os.path.join(fake, "codex"), bundled)
+        p = self.run_install(env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("Codex：插件 build-queue@build-queue 已是最新", p.stdout)
+        self.assertIn("/hooks", p.stdout)
+        with open(env["FAKE_LOG"]) as f:
+            self.assertIn("codex plugin add build-queue@build-queue", f.read())
+
+        p = self.run_install(dict(env, FAKE_CODEX_ADD_FAIL="1"))
+        self.assertIn("add boom", p.stdout)
+        self.assertIn('"%s" plugin add build-queue@build-queue' % bundled, p.stdout,
+                      "手动命令要写 App 里命令的完整路径")
+
+        # PATH 里有 codex 时优先用它，手动命令直接写 codex
+        os.rename(bundled, os.path.join(fake, "codex"))
+        os.remove(env["FAKE_LOG"])
+        p = self.run_install(dict(env, FAKE_CODEX_ADD_FAIL="1"))
+        self.assertIn("\n  codex plugin add build-queue@build-queue", p.stdout)
 
     def test_unreachable_repo_on_first_install_names_step(self):
         p = self.run_upgrade(env=dict(self.env, BUILDQ_REPO=os.path.join(self.tmp, "missing")))
