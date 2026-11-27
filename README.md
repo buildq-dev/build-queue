@@ -1,15 +1,18 @@
 # build-queue
 
-给 Claude Code 和 Codex 用的全机编译队列插件。插件名是 `build-queue`，命令是 `buildq`。
+给 Claude Code 和 Codex 用的全机编译队列。
 
-多个 agent 会话同时全量编译、同时开新模拟器时，CPU 和内存会被打满，机器卡到只能强制重启。装上这个插件后，编译、测试、模拟器开机这类重任务会排队执行：按权重总分和实时负载放行，先来先到。
+多个 agent 会话同时全量编译、同时开新模拟器时，CPU 和内存会被打满，机器卡到只能强制重启。装上之后，编译、测试、模拟器开机这类重任务会自动排队，按机器负载放行，先来先到。
 
-- 不改你的 CLAUDE.md / AGENTS.md。agent 撞上拦截时，提示里会给出改写后的命令；插件还带一个 skill，agent 需要时才读。
-- 同一台机器上 Claude Code 和 Codex 共用一个队列。
-- 只支持 macOS（Apple 芯片和 Intel 都行），用系统自带的 `/usr/bin/python3`，不需要装依赖。
-- 钩子自身出错时一律放行，不会因为队列出问题卡住会话。
+- 不用改你的 CLAUDE.md / AGENTS.md。agent 的编译命令被拦下时，提示里会告诉它怎么改成排队执行。
+- 同一台机器上的 Claude Code 和 Codex 共用一个队列。
+- 队列自身出错时一律放行，不会卡住会话。
 
-## 安装
+## 三步装好
+
+**需要**：macOS（Apple 芯片和 Intel 都行），装了 Xcode 命令行工具（没装的话先运行 `xcode-select --install`）。不需要装其他依赖。
+
+### 1. 运行安装命令
 
 在终端执行：
 
@@ -17,39 +20,44 @@
 curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install.sh | bash
 ```
 
-脚本做三件事：
+它会装好 buildq，并给本机已有的 Claude Code、Codex 装上插件（只装了 Codex 桌面版也可以）。重复运行是安全的，已装好的部分会跳过。
 
-1. 把 buildq 本体装到 `~/.local/share/buildq/`，并在 `~/.local/bin/buildq` 放一个命令链接。
-2. 本机有 `claude` 命令的，给 Claude Code 装插件，新开的会话生效。
-3. 本机有 `codex` 命令或 Codex 桌面版的，给 Codex 装插件（只装了桌面版时用桌面版自带的命令）。
+### 2. 用 Codex 的：信任一次钩子
 
-**Codex 还要手动信任一次**：打开 Codex 桌面版「设置 → 钩子」，找到 Build Queue，点「全部信任」。只用命令行的，运行 `codex` 进入交互界面，输入 `/hooks` 信任 Build Queue 的钩子。两处共用一份信任记录，任选一处做一次即可。没信任前钩子不执行，桌面版里也没有任何提示。
+只用 Claude Code 的跳过这一步，新开的会话就生效。
 
-- Codex 里只列出 3 个钩子（调用前、调用后、一轮结束），这是正常的：Codex 不支持「调用失败后」这个事件，调用失败时名额最迟在这一轮结束时归还。
-- 弹窗顶部「Hook 在沙盒外运行」是 Codex 对所有命令钩子的统一提示。如果还显示「此源有 1 个钩子加载问题」，展开看原文：提到 `~/.codex/hooks.json` 和 `config.toml` 同时有钩子的，是你自己的用户配置问题，与本插件无关。
+没信任前钩子不执行，桌面版里也不会有任何提示。下面两处任选一处，做一次即可：
 
-前提：macOS，装了 Xcode 命令行工具（提供 git 和 `/usr/bin/python3`）。不需要装其他依赖。
+- **Codex 桌面版**：打开「设置 → 钩子」，在「来自插件」下找到 Build Queue，点进去，点「全部信任」。列表里没有 Build Queue 的话，点页面右上角的刷新按钮。
+- **只用命令行**：运行 `codex` 进入交互界面，输入 `/hooks`，信任 Build Queue 的钩子。
 
-脚本自动装插件失败时会打印手动命令，也可以直接手动装：
+以后升级 buildq 不用再信任。
 
-```
-# Claude Code 里
-/plugin marketplace add buildq-dev/build-queue
-/plugin install build-queue@build-queue
-```
+### 3. 确认生效
 
-```bash
-codex plugin marketplace add buildq-dev/build-queue
-codex plugin add build-queue@build-queue
-```
+新开一个会话，让 agent 在任意空目录里执行 `swift build`。它应该被拦下，提示以「全机编译队列（buildq）」开头。
 
-只装了 Codex 桌面版、终端里没有 `codex` 命令的，把上面的 `codex` 换成桌面版自带的命令，例如 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`（App 名称可能是 Codex.app）。
+## 安装遇到问题
 
-只装插件、没跑安装脚本时，钩子一律放行，队列不起作用。
+- **终端提示找不到 `buildq`**：`~/.local/bin` 不在 PATH 里。用完整路径 `~/.local/bin/buildq`，或者把 `export PATH="$HOME/.local/bin:$PATH"` 加进 `~/.zshrc` 后新开终端。
+- **Codex 钩子页面的提示**：只列出 3 个钩子（调用前、调用后、一轮结束）是正常的。顶部的「Hook 在沙盒外运行」是 Codex 对所有命令钩子的统一提示。如果还有「此源有 1 个钩子加载问题」，展开看原文：提到 `~/.codex/hooks.json` 和 `config.toml` 同时有钩子的，是你本机 Codex 配置的问题，与本插件无关。
+- **自动装插件失败**：安装命令会打印手动命令，也可以直接手动装。只装插件、没运行安装命令时队列不起作用，所以手动装插件前，先确保上面的安装命令跑成功过。
 
-## 怎么判断生效了
+  Claude Code 里：
 
-在任意一个空目录里让 agent 执行 `swift build`，应该被拦下，提示「全机编译队列（buildq）：这条命令含重任务……」。
+  ```
+  /plugin marketplace add buildq-dev/build-queue
+  /plugin install build-queue@build-queue
+  ```
+
+  终端里（Codex）：
+
+  ```bash
+  codex plugin marketplace add buildq-dev/build-queue
+  codex plugin add build-queue@build-queue
+  ```
+
+  只装了 Codex 桌面版、终端里没有 `codex` 命令的，把 `codex` 换成桌面版自带的命令，例如 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`（App 名称也可能是 Codex.app）。
 
 ## 什么算重任务、权重多少
 
