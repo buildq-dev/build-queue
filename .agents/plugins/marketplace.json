@@ -1,0 +1,12 @@
+{
+  "name": "build-queue",
+  "interface": {"displayName": "Build Queue"},
+  "plugins": [
+    {
+      "name": "build-queue",
+      "source": {"source": "local", "path": "./plugin"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "developer-tools"
+    }
+  ]
+}

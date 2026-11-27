@@ -1,0 +1,8 @@
+#!/bin/sh
+# Claude Code 会把插件的 bin/ 加进 PATH；这里转发到固定目录里装好的 buildq。
+f="${BUILDQ_ROOT:-$HOME/.local/share/buildq}/current/bin/buildq"
+if [ ! -f "$f" ]; then
+  echo "buildq 还没安装：插件只负责登记钩子，buildq 本体要用安装脚本装，见 https://github.com/buildq-dev/build-queue" >&2
+  exit 1
+fi
+exec /usr/bin/python3 "$f" "$@"

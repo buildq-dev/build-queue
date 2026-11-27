@@ -1,0 +1,16 @@
+{
+  "name": "build-queue",
+  "owner": {
+    "name": "buildq-dev"
+  },
+  "plugins": [
+    {
+      "name": "build-queue",
+      "source": "./plugin",
+      "description": "全机编译队列：多个会话同时编译、开模拟器时排队执行，避免 CPU 打满卡死。命令是 buildq。"
+    }
+  ],
+  "metadata": {
+    "description": "全机编译队列插件（build-queue）：给 Claude Code 和 Codex 用的编译 / 测试 / 模拟器开机排队工具"
+  }
+}

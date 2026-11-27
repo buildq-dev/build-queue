@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {"type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" pre", "timeout": 60}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {"type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post", "timeout": 10}
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {"type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" post", "timeout": 10}
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/hooks/run.sh\" stop", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}

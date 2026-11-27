@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+# buildq 命令入口。~/.local/bin/buildq 和插件里的 bin/buildq 都会转到这里；
+# 按真实路径找 lib，经符号链接调用也能找到同一版本的代码。
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
+import buildq  # noqa: E402
+
+sys.exit(buildq.main(sys.argv[1:]))
