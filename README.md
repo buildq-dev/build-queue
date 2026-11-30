@@ -2,7 +2,7 @@
 
 给 Claude Code 和 Codex 用的全机编译队列。
 
-多个 agent 会话同时全量编译、同时开新模拟器时，CPU 和内存会被打满，机器卡到只能强制重启。装上之后，编译、测试、模拟器开机这类重任务会自动排队，按机器负载放行，先来先到。
+多个 agent 会话同时全量编译、同时开新模拟器时，CPU 和内存会被打满，机器卡到只能强制重启。装上之后，编译、测试、模拟器开机这类重任务会自动排队，按 CPU 占用和内存压力放行，先来先到。
 
 - 不用改你的 CLAUDE.md / AGENTS.md。agent 的编译命令被拦下时，提示里会告诉它怎么改成排队执行。
 - 同一台机器上的 Claude Code 和 Codex 共用一个队列。
@@ -70,10 +70,15 @@ curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install
 | 普通模拟器开机、`swift build` / `swift test` | 1 |
 | Xcode MCP 编译 / 运行 | 4（钩子拿不到工程路径，一律按全量） |
 
-放行条件，两条都要满足：
+放行条件：
 
-- 正在跑的任务权重之和 + 新任务权重 ≤ 权重上限（默认核数 × 0.6）。什么都没在跑时不看这一条。
-- 1 分钟平均负载 ≤ 负载上限（默认核数 × 1.6），内存压力处于正常级。
+- 内存压力处于正常级。
+- 有任务在跑时，还要满足：正在跑的任务权重之和 + 新任务权重 ≤ 权重上限（默认核数 × 0.6），并且全机 CPU 占用 ≤ CPU 上限（默认 90%）。
+- 什么都没在跑时，只看内存压力。机器上其他程序（模拟器、IDE、浏览器）的占用不会让队列一直放不进。
+
+不看 1 分钟平均负载：macOS 把等待磁盘等不可中断状态的进程也算进负载，开着模拟器时空闲机器的负载就能过百，代表不了 CPU 忙不忙。想继续按负载限制的，在配置里写 `load_max`，它和 CPU 一样只在有任务在跑时检查。
+
+只排 agent 发起的任务：你在 Xcode 里手动点编译时队列里没有任务，agent 的编译会直接放行。
 
 ## 配置
 
@@ -82,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install
 ```json
 {
   "cap": 6,
-  "load_max": 16,
+  "cpu_max": 90,
   "weights": {"full": 4, "test": 3, "sim_first_boot": 3, "incremental": 2, "light": 1},
   "extra_scripts": [
     {"name": "boot_sim.sh", "type": "sim_boot"},
@@ -91,13 +96,15 @@ curl -fsSL https://raw.githubusercontent.com/buildq-dev/build-queue/main/install
 }
 ```
 
+- `cpu_max`：有任务在跑时全机 CPU 占用上限（百分比，1 到 100）。
+- `load_max`：可选，1 分钟平均负载上限。不写就不检查负载；2.0 及以前的配置里写了的照样生效。
 - `extra_scripts`：项目里自己写的编译 / 开模拟器脚本，钩子看不到脚本内部，要在这里按文件名登记。`"type": "sim_boot"` 表示第一个位置参数是模拟器 UDID 或名字，按开机算；否则写固定 `weight`。
 - 配置写坏了会改用默认值，`buildq status` 会显示哪里写错。
 
 ## 常用命令
 
 ```
-buildq status                  正在跑的、排队的任务，当前负载，生效的配置
+buildq status                  正在跑的、排队的任务，当前 CPU 占用，生效的配置
 buildq history [条数]          已结束任务和运行期间全机 CPU 占用
 buildq history 50 --json       导出给维护者调权重（不含命令原文和目录）
 buildq priority <编号>         把一个排队任务挪到下一位

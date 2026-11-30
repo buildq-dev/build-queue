@@ -22,15 +22,17 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["BUILDQ_HOME"] = os.path.join(self.tmp.name, "state")
-        # 测试按 10 核机器的默认值写（权重上限 6、负载上限 16），不受跑测试的机器核数影响
+        # 测试按 10 核机器的默认值写（权重上限 6），不受跑测试的机器核数影响
         self.cfg = os.path.join(self.tmp.name, "config.json")
         with open(self.cfg, "w") as f:
-            json.dump({"cap": 6, "load_max": 16}, f)
+            json.dump({"cap": 6}, f)
         os.environ["BUILDQ_CONFIG"] = self.cfg
         buildq.load_config()
         self.load = 1.0
+        self.cpu = 10.0
         self.pressure = 1
         buildq.LOAD_FN = lambda: self.load
+        buildq.CPU_FN = lambda: self.cpu
         buildq.PRESSURE_FN = lambda: self.pressure
         buildq.DERIVED_DATA = os.path.join(self.tmp.name, "dd")
         buildq.SIM_DEVICES = os.path.join(self.tmp.name, "sims")
@@ -375,10 +377,10 @@ class ConfigTests(Base):
         os.environ["BUILDQ_CONFIG"] = os.path.join(self.tmp.name, "nope.json")
         real = os.cpu_count
         try:
-            for cores, cap, load in ((10, 6, 16.0), (8, 5, 12.8), (4, 2, 6.4), (16, 10, 25.6)):
+            for cores, cap in ((10, 6), (8, 5), (4, 2), (16, 10)):
                 os.cpu_count = lambda c=cores: c
                 buildq.load_config()
-                self.assertEqual((buildq.CAP, buildq.LOAD_MAX), (cap, load), cores)
+                self.assertEqual((buildq.CAP, buildq.CPU_MAX, buildq.LOAD_MAX), (cap, 90.0, None), cores)
         finally:
             os.cpu_count = real
         self.assertIsNone(buildq.CONFIG_ERROR)
@@ -398,7 +400,8 @@ class ConfigTests(Base):
         self.assertEqual(len(buildq.classify_shell("cd a && ./build_all.sh", cwd)), 1)
 
     def test_bad_config_falls_back_to_defaults(self):
-        for bad in ('{"weights": {"huge": 9}}', '{"cap": 0}', '{"extra_scripts": [{"name": "a.sh"}]}', "not json"):
+        for bad in ('{"weights": {"huge": 9}}', '{"cap": 0}', '{"extra_scripts": [{"name": "a.sh"}]}', "not json",
+                    '{"cpu_max": 0}', '{"cpu_max": 120}', '{"cpu_max": "90"}', '{"load_max": 0}', '{"load_max": true}'):
             with open(self.cfg, "w") as f:
                 f.write(bad)
             buildq.load_config()
@@ -459,18 +462,57 @@ class QueueTests(Base):
         self.assertTrue(self.admit(a)[0])
         self.assertTrue(self.admit(b)[0])
 
-    def test_load_and_pressure_block(self):
+    def test_idle_ignores_cpu_and_load(self):
+        # 2026-11-30 实测：开着模拟器、什么都没编译时 1 分钟负载过百，CPU 也可能被别的程序占满；
+        # 队列里没有任务在跑时这些都不该挡住
+        buildq.apply_config({"cap": 6, "load_max": 16})
+        self.load, self.cpu = 120.0, 99.0
+        self.assertTrue(self.admit(self.ticket(4))[0])
+
+    def test_pressure_blocks_even_when_idle(self):
         a = self.ticket(1)
-        self.load = 17.5
-        ok, why = self.admit(a)
-        self.assertFalse(ok)
-        self.assertIn("负载 17.5", why)
-        self.load, self.pressure = 2.0, 2
+        self.pressure = 2
         ok, why = self.admit(a)
         self.assertFalse(ok)
         self.assertIn("内存压力", why)
         self.pressure = 1
         self.assertTrue(self.admit(a)[0])
+
+    def test_cpu_blocks_when_something_runs(self):
+        a, b = self.ticket(2), self.ticket(2)
+        self.assertTrue(self.admit(a)[0])
+        self.cpu = 95.0
+        ok, why = self.admit(b)
+        self.assertFalse(ok)
+        self.assertIn("CPU 占用 95%", why)
+        self.cpu = 60.0
+        self.load = 200.0
+        self.assertTrue(self.admit(b)[0], "没配置 load_max 时不看负载")
+
+    def test_cpu_unavailable_admits(self):
+        a, b = self.ticket(2), self.ticket(2)
+        self.assertTrue(self.admit(a)[0])
+        self.cpu = None
+        self.assertTrue(self.admit(b)[0], "取不到 CPU 占用时放行")
+
+    def test_load_max_only_when_configured(self):
+        buildq.apply_config({"cap": 6, "load_max": 16})
+        a, b = self.ticket(2), self.ticket(2)
+        self.assertTrue(self.admit(a)[0])
+        self.load = 17.5
+        ok, why = self.admit(b)
+        self.assertFalse(ok)
+        self.assertIn("负载 17.5", why)
+        self.load = 2.0
+        self.assertTrue(self.admit(b)[0])
+
+    def test_cpu_max_configurable(self):
+        buildq.apply_config({"cap": 6, "cpu_max": 70})
+        a, b = self.ticket(2), self.ticket(2)
+        self.assertTrue(self.admit(a)[0])
+        self.cpu = 75.0
+        self.assertFalse(self.admit(b)[0])
+
 
     def test_priority(self):
         a, b, c = self.ticket(4), self.ticket(4), self.ticket(4)
@@ -1101,6 +1143,30 @@ class HookTests(Base):
         os.environ["BUILDQ_HOME"] = "/dev/null/nope"
         r = self.call("pre", {"tool_name": "mcp__xcode__BuildProject", "tool_input": {}})
         self.assertIsNone(r)
+
+
+class CpuSampleTests(unittest.TestCase):
+    def test_real_sample_in_range(self):
+        buildq._CPU_LAST = None
+        v = buildq.cpu_busy()
+        self.assertIsNotNone(v)
+        self.assertTrue(0.0 <= v <= 100.0, v)
+        # 0.5 秒内再取直接用上次结果，不再等待
+        t = time.time()
+        self.assertEqual(buildq.cpu_busy(), v)
+        self.assertLess(time.time() - t, 0.2)
+
+    def test_failure_returns_none(self):
+        real = buildq._cpu_ticks
+        buildq._CPU_LAST = None
+        def boom():
+            raise OSError("x")
+        buildq._cpu_ticks = boom
+        try:
+            self.assertIsNone(buildq.cpu_busy())
+        finally:
+            buildq._cpu_ticks = real
+            buildq._CPU_LAST = None
 
 
 if __name__ == "__main__":

@@ -403,7 +403,9 @@ class PluginShimTests(unittest.TestCase):
         self.install_fake()
         p = subprocess.run([os.path.join(REPO_ROOT, "plugin", "bin", "buildq"), "version", "--short"],
                            capture_output=True, text=True, env=self.env)
-        self.assertEqual((p.returncode, p.stdout.strip()), (0, "2.0.0"), p.stderr)
+        with open(os.path.join(REPO_ROOT, "core", "VERSION")) as f:
+            want = f.read().strip()
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, want), p.stderr)
 
 
 if __name__ == "__main__":

@@ -3,11 +3,15 @@
 """buildq：全机 iOS / 安卓重任务队列。
 
 目的：多个 Claude Code / Codex 会话同时全量编译、同时开新模拟器时，CPU 和内存被打满、
-界面卡死只能强制重启（2026-11-25）。这里按「权重总分 + 实时负载」放行重任务。
+界面卡死只能强制重启（2026-11-25）。这里按「权重总分 + CPU 占用」放行重任务。
 
 - 权重总分：正在跑的任务权重之和加上新任务不超过 CAP（默认核数 × 0.6）。
   什么都没在跑时，单个任务权重超过 CAP 也放行，免得小核数机器上全量编译永远排不上。
-- 实时负载：1 分钟平均负载不超过 LOAD_MAX（默认核数 × 1.6），内存压力处于正常级。
+- 实时状态：内存压力处于正常级；有任务在跑时，全机 CPU 占用不超过 CPU_MAX（默认 90%）。
+  什么都没在跑时不看 CPU：机器上其他程序的常驻占用不该让队列一直放不进。
+  不用 1 分钟平均负载：macOS 上它把不可中断等待的进程也算进去，开一台模拟器、几个常驻 App
+  就能在 CPU 空闲一半以上时到 100（2026-11-30 M1 Max 10 核实测），代表不了 CPU 忙不忙。
+  配置里写了 load_max 时才额外检查负载，同样只在有任务在跑时检查。
 - 两个都满足才放行；排队严格按先来后到，priority 命令可把一个任务挪到下一位。
 - 上限、每类任务的权重、额外算重任务的脚本，都可以在 ~/.config/buildq/config.json 里改。
 
@@ -51,10 +55,11 @@ HOLD_SIM = 120
 # 包装进程被 kill -9、命令也退出、只剩组内进程时，从发现这种情况起同样算
 GROUP_LINGER_MAX = 30 * 60
 
-# 按核数算上限的系数。10 核机器上是 6 和 16：实测一次 iOS 全量编译能把 1 分钟负载推到约 25，
-# 负载上限取 8 时任何编译在跑都会挡住其他任务，权重那条规则就用不上了
+# 按核数算权重上限的系数，10 核机器上是 6
 CAP_PER_CORE = 0.6
-LOAD_PER_CORE = 1.6
+CPU_MAX_DEFAULT = 90      # 有任务在跑时，全机 CPU 占用（%）超过这个值就不放行下一个
+CPU_SAMPLE_SECS = 1.0     # 进程里没有可用的上一次采样时，现采这么久
+CPU_SAMPLE_MAX_AGE = 15.0 # 上一次采样超过这么久就不用它做差，重新现采
 
 DEFAULT_WEIGHTS = {
     "full": 4,              # 全量编译（iOS / 安卓）
@@ -84,7 +89,8 @@ def apply_config(cfg):
 
     {
       "cap": 6,                     # 权重上限，默认 核数 × 0.6
-      "load_max": 16,               # 1 分钟平均负载上限，默认 核数 × 1.6
+      "cpu_max": 90,                # 有任务在跑时全机 CPU 占用上限（%），默认 90
+      "load_max": 16,               # 可选：1 分钟平均负载上限，不写就不检查负载
       "weights": {"full": 4, ...},  # 覆盖 DEFAULT_WEIGHTS 里的任意几项
       "extra_scripts": [            # 额外算重任务的脚本，按文件名匹配
         {"name": "boot_sim.sh", "type": "sim_boot"},   # 第一个位置参数是模拟器 UDID / 名字
@@ -92,7 +98,7 @@ def apply_config(cfg):
       ]
     }
     """
-    global CAP, LOAD_MAX, W_FULL, W_TEST, W_SIM_FIRST, W_INCR, W_LIGHT, EXTRA_SCRIPTS
+    global CAP, CPU_MAX, LOAD_MAX, W_FULL, W_TEST, W_SIM_FIRST, W_INCR, W_LIGHT, EXTRA_SCRIPTS
     if not isinstance(cfg, dict):
         raise ValueError("配置文件顶层必须是对象")
     cores = os.cpu_count() or 4
@@ -107,11 +113,15 @@ def apply_config(cfg):
             raise ValueError("weights.%s 必须是非负整数" % k)
         weights[k] = v
     cap = cfg.get("cap", max(1, round(cores * CAP_PER_CORE)))
-    load_max = cfg.get("load_max", cores * LOAD_PER_CORE)
+    cpu_max = cfg.get("cpu_max", CPU_MAX_DEFAULT)
+    load_max = cfg.get("load_max")
     if not isinstance(cap, int) or cap < 1:
         raise ValueError("cap 必须是正整数")
-    if not isinstance(load_max, (int, float)) or load_max <= 0:
-        raise ValueError("load_max 必须是正数")
+    if isinstance(cpu_max, bool) or not isinstance(cpu_max, (int, float)) or not 0 < cpu_max <= 100:
+        raise ValueError("cpu_max 必须是 1 到 100 之间的数（百分比）")
+    if load_max is not None and (isinstance(load_max, bool) or not isinstance(load_max, (int, float))
+                                 or load_max <= 0):
+        raise ValueError("load_max 必须是正数，不想检查负载就不写这一项")
     scripts = cfg.get("extra_scripts") or []
     if not isinstance(scripts, list):
         raise ValueError("extra_scripts 必须是数组")
@@ -125,7 +135,8 @@ def apply_config(cfg):
             parsed[s["name"]] = ("fixed", s["weight"])
         else:
             raise ValueError("extra_scripts 里 %s 要么写 \"type\": \"sim_boot\"，要么写正整数 weight" % s["name"])
-    CAP, LOAD_MAX = cap, float(load_max)
+    CAP, CPU_MAX = cap, float(cpu_max)
+    LOAD_MAX = None if load_max is None else float(load_max)
     W_FULL, W_TEST, W_SIM_FIRST = weights["full"], weights["test"], weights["sim_first_boot"]
     W_INCR, W_LIGHT = weights["incremental"], weights["light"]
     EXTRA_SCRIPTS = parsed
@@ -807,6 +818,48 @@ def load1():
     return os.getloadavg()[0]
 
 
+_HOST_PORT = None
+_CPU_LAST = None    # (采样时刻, 累计时钟, 上次算出的占用率)
+
+
+def _cpu_ticks():
+    """全机累计 CPU 时钟：(user, system, idle, nice)。取 HOST_CPU_LOAD_INFO，和 top 的口径一致。"""
+    global _HOST_PORT
+    import ctypes
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    if _HOST_PORT is None:
+        libc.mach_host_self.restype = ctypes.c_uint
+        _HOST_PORT = libc.mach_host_self()
+    info, count = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+    if libc.host_statistics(_HOST_PORT, 3, info, ctypes.byref(count)) != 0:   # 3 = HOST_CPU_LOAD_INFO
+        raise OSError("host_statistics 失败")
+    return tuple(info)
+
+
+def cpu_busy():
+    """全机 CPU 占用百分比（100 - 空闲）。取不到返回 None，调用方按放行处理。
+
+    排队进程每轮轮询都会调用，用上一次采样做差；一次性进程（钩子、status）没有上一次采样，现采 CPU_SAMPLE_SECS 秒。
+    """
+    global _CPU_LAST
+    try:
+        now = time.time()
+        if _CPU_LAST and now - _CPU_LAST[0] < 0.5 and _CPU_LAST[2] is not None:
+            return _CPU_LAST[2]
+        if not _CPU_LAST or now - _CPU_LAST[0] > CPU_SAMPLE_MAX_AGE:
+            _CPU_LAST = (now, _cpu_ticks(), None)
+            time.sleep(CPU_SAMPLE_SECS)
+            now = time.time()
+        ticks = _cpu_ticks()
+        delta = [b - a for a, b in zip(_CPU_LAST[1], ticks)]
+        total = sum(delta)
+        value = 100.0 * (total - delta[2]) / total if total > 0 else None
+        _CPU_LAST = (now, ticks, value)
+        return value
+    except Exception:
+        return None
+
+
 def mem_pressure():
     try:
         out = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
@@ -816,12 +869,15 @@ def mem_pressure():
         return 1
 
 
-# 测试用：BUILDQ_TEST_LOAD 固定负载值（同时视内存压力为正常），BUILDQ_POLL 改轮询间隔
+# 测试用：BUILDQ_TEST_LOAD 固定负载值、BUILDQ_TEST_CPU 固定 CPU 占用（默认 0），同时视内存压力为正常；
+# BUILDQ_POLL 改轮询间隔
 if os.environ.get("BUILDQ_TEST_LOAD"):
     LOAD_FN = lambda: float(os.environ["BUILDQ_TEST_LOAD"])  # noqa: E731
+    CPU_FN = lambda: float(os.environ.get("BUILDQ_TEST_CPU") or 0)  # noqa: E731
     PRESSURE_FN = lambda: 1  # noqa: E731
 else:
     LOAD_FN = load1
+    CPU_FN = cpu_busy
     PRESSURE_FN = mem_pressure
 if os.environ.get("BUILDQ_POLL"):
     POLL_INTERVAL = float(os.environ["BUILDQ_POLL"])
@@ -889,11 +945,19 @@ def head_blocker(db, weight):
     # 什么都没在跑时不看权重：小核数机器上 CAP 可能比一次全量编译的权重还小
     if used > 0 and used + weight > CAP:
         return "权重已用 %d/%d，本任务需要 %d" % (used, CAP, weight)
-    ld, pr = LOAD_FN(), PRESSURE_FN()
-    if ld > LOAD_MAX:
-        return "1 分钟平均负载 %.1f 超过 %g" % (ld, LOAD_MAX)
+    pr = PRESSURE_FN()
     if pr > PRESSURE_MAX:
         return "内存压力 %d，高于正常" % pr
+    # 什么都没在跑时不看 CPU 和负载：其他程序的常驻占用不能让队列一直放不进
+    if used == 0:
+        return None
+    cpu = CPU_FN()
+    if cpu is not None and cpu > CPU_MAX:
+        return "全机 CPU 占用 %.0f%% 超过 %g%%" % (cpu, CPU_MAX)
+    if LOAD_MAX is not None:
+        ld = LOAD_FN()
+        if ld > LOAD_MAX:
+            return "1 分钟平均负载 %.1f 超过 %g（配置里的 load_max）" % (ld, LOAD_MAX)
     return None
 
 
@@ -1317,8 +1381,10 @@ def cmd_status(_argv):
         active = db.execute("SELECT * FROM tickets WHERE state IN ('reserved','running') ORDER BY id").fetchall()
         queued = queue_order(db)
         used = active_weight(db)
-    print("权重 %d/%d  1 分钟负载 %.1f（上限 %g）  内存压力 %d（1 为正常）"
-          % (used, CAP, LOAD_FN(), LOAD_MAX, PRESSURE_FN()))
+    cpu = CPU_FN()
+    load_part = ("  1 分钟负载 %.1f（上限 %g）" % (LOAD_FN(), LOAD_MAX)) if LOAD_MAX is not None else ""
+    print("权重 %d/%d  CPU 占用 %s（有任务在跑时上限 %g%%）%s  内存压力 %d（1 为正常）"
+          % (used, CAP, "取不到" if cpu is None else "%.0f%%" % cpu, CPU_MAX, load_part, PRESSURE_FN()))
     src = config_path() if os.path.exists(config_path()) else "无配置文件，按 %d 核的默认值" % (os.cpu_count() or 4)
     print("配置：%s" % src)
     if CONFIG_ERROR:
@@ -1374,7 +1440,7 @@ def cmd_history(argv):
         # 导出给维护者调权重用：只带任务类型、时间和资源数据，不带命令原文、目录和会话编号
         keep = ("id", "state", "kind", "weight", "source", "created", "started", "finished", "exit_code",
                 "cpu_avg", "cpu_peak", "load_peak", "samples", "note")
-        out = {"cores": os.cpu_count(), "cap": CAP, "load_max": LOAD_MAX,
+        out = {"cores": os.cpu_count(), "cap": CAP, "cpu_max": CPU_MAX, "load_max": LOAD_MAX,
                "tickets": [{k: t[k] for k in keep} for t in reversed(rows)]}
         print(json.dumps(out, ensure_ascii=False, indent=1))
         return 0
@@ -1406,7 +1472,7 @@ USAGE = """buildq：全机 iOS / 安卓重任务队列（插件名 build-queue�
   buildq classify -- <命令…>         看一条命令算不算重任务、权重多少
   buildq version                     当前版本和安装位置
   buildq upgrade [--check | --version X.Y.Z | --rollback]   升级 / 退回
-配置文件：~/.config/buildq/config.json（可改 cap、load_max、weights、extra_scripts，见 README）
+配置文件：~/.config/buildq/config.json（可改 cap、cpu_max、load_max、weights、extra_scripts，见 README）
 """
 
 
