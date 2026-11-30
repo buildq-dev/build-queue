@@ -5,7 +5,7 @@ description: 全机编译队列 buildq 的用法。当命令被「全机编译�
 
 # build-queue（命令 buildq）
 
-这台机器上装了全机编译队列。多个 Claude Code / Codex 会话同时编译、同时开模拟器会把 CPU 和内存打满、卡死整台机器，所以重任务要排队执行：按权重总分和实时负载放行，先来先到。
+这台机器上装了全机编译队列。多个 Claude Code / Codex 会话同时编译、同时开模拟器会把 CPU 和内存打满、卡死整台机器，所以重任务要排队执行，先来先到。
 
 ## 什么算重任务
 
@@ -35,8 +35,8 @@ description: 全机编译队列 buildq 的用法。当命令被「全机编译�
 
 ## 查看和调整
 
-- `buildq status`：正在跑的、排队的任务，当前负载，生效的配置
-- `buildq history [条数]`：已结束任务和运行期间全机 CPU 占用；`--json` 导出给维护者调权重，不含命令原文和目录
+- `buildq status`：正在跑的和排队的任务
+- `buildq history [条数]`：最近结束的任务
 - `buildq priority <编号>`：把一个排队任务挪到下一位（用户急着要时用）
 - `buildq classify -- <命令…>`：看一条命令算不算重任务、权重多少
 - `buildq upgrade`：升级 buildq；只有用户要求时才升级
@@ -44,20 +44,4 @@ description: 全机编译队列 buildq 的用法。当命令被「全机编译�
 
 ## 配置
 
-`~/.config/buildq/config.json`，所有字段可选：
-
-```json
-{
-  "cap": 6,
-  "load_max": 16,
-  "weights": {"full": 4, "test": 3, "sim_first_boot": 3, "incremental": 2, "light": 1},
-  "extra_scripts": [
-    {"name": "boot_sim.sh", "type": "sim_boot"},
-    {"name": "build_all.sh", "weight": 4}
-  ]
-}
-```
-
-- `cap` 默认核数 × 0.6，`load_max` 默认核数 × 1.6
-- 配置文件写坏了会改用默认值，`buildq status` 会提示哪里写错
-- 只有用户要求时才改配置文件，不要为了让自己的任务早点跑去调大上限
+只有用户要求时才改配置文件 `~/.config/buildq/config.json`，不要为了让自己的任务早点跑去调大上限。字段和写法见 https://github.com/buildq-dev/build-queue 的 README「配置」一节。写坏了会改用默认值，`buildq status` 会提示哪里写错。
