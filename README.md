@@ -152,7 +152,7 @@ buildq version            # 当前版本和安装位置
 目录分工：
 
 - `core/`：buildq 本体（命令、钩子逻辑、安装升级）。发版就是打 `vX.Y.Z` tag，tag 里的 `core/VERSION` 必须和 tag 一致，否则 `buildq upgrade` 拒绝安装。
-- `plugin/`：插件，只放钩子登记、技能和转发脚本。这里任何文件的改动都会让 Codex 用户重新信任，非必要不改。
+- `plugin/`：插件，只放钩子登记、技能和转发脚本。这里任何文件的改动都会让 Codex 用户重新信任，非必要不改。改了要同时升 `plugin/.claude-plugin/plugin.json` 和 `plugin/.codex-plugin/plugin.json` 里的版本号，否则 Claude Code 按旧版本号用缓存，拿不到改动。
 - `install.sh`：安装入口。
 
 本地调试未发布的改动：`BUILDQ_REPO=<本地仓库路径> bash install.sh` 从本地仓库安装（要先在本地打 tag）；插件部分把本仓库检出目录加成本地插件市场。
