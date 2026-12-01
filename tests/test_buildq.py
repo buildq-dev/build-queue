@@ -30,10 +30,8 @@ class Base(unittest.TestCase):
         buildq.load_config()
         self.load = 1.0
         self.cpu = 10.0
-        self.pressure = 1
         buildq.LOAD_FN = lambda: self.load
         buildq.CPU_FN = lambda: self.cpu
-        buildq.PRESSURE_FN = lambda: self.pressure
         buildq.DERIVED_DATA = os.path.join(self.tmp.name, "dd")
         buildq.SIM_DEVICES = os.path.join(self.tmp.name, "sims")
         # 开过的模拟器才有 data/Containers/Data；新建未开过的（Xcode 27 实测）已有 data/Library/Preferences
@@ -469,14 +467,31 @@ class QueueTests(Base):
         self.load, self.cpu = 120.0, 99.0
         self.assertTrue(self.admit(self.ticket(4))[0])
 
-    def test_pressure_blocks_even_when_idle(self):
-        a = self.ticket(1)
-        self.pressure = 2
-        ok, why = self.admit(a)
-        self.assertFalse(ok)
-        self.assertIn("内存压力", why)
-        self.pressure = 1
-        self.assertTrue(self.admit(a)[0])
+    def test_memory_pressure_ignored(self):
+        # 2026-12-01 实测：内存压力一直是 2（警告）、CPU 22%、队列空着，swift test 和 Xcode MCP 编译都排了 5 分钟以上。
+        # 放行和 status 都不看内存压力：系统命令查内存压力时返回 2，并记下有没有被查过
+        from unittest import mock
+        import io as _io
+        from contextlib import redirect_stdout
+        real_run = subprocess.run
+        asked = []
+
+        def fake_run(cmd, *a, **k):
+            if any("memorystatus_vm_pressure_level" in str(x) for x in cmd):
+                asked.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "2\n", "")
+            return real_run(cmd, *a, **k)
+
+        self.cpu = 22.0
+        with mock.patch.object(buildq.subprocess, "run", fake_run):
+            a, b = self.ticket(1), self.ticket(4)
+            self.assertTrue(self.admit(a)[0], "队列空着时内存压力高也放行")
+            self.assertTrue(self.admit(b)[0], "有任务在跑、CPU 低于上限时内存压力高也放行")
+            buf = _io.StringIO()
+            with redirect_stdout(buf):
+                buildq.cmd_status([])
+        self.assertNotIn("内存压力", buf.getvalue())
+        self.assertEqual(asked, [])
 
     def test_cpu_blocks_when_something_runs(self):
         a, b = self.ticket(2), self.ticket(2)

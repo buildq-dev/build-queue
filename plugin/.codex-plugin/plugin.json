@@ -1,6 +1,6 @@
 {
   "name": "build-queue",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "全机编译队列：多个 Claude Code / Codex 会话同时编译、开模拟器时排队执行，避免 CPU 打满卡死。命令是 buildq。",
   "author": {"name": "buildq-dev"},
   "keywords": ["xcodebuild", "gradle", "simulator", "queue", "cpu"]

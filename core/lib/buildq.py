@@ -7,11 +7,13 @@
 
 - 权重总分：正在跑的任务权重之和加上新任务不超过 CAP（默认核数 × 0.6）。
   什么都没在跑时，单个任务权重超过 CAP 也放行，免得小核数机器上全量编译永远排不上。
-- 实时状态：内存压力处于正常级；有任务在跑时，全机 CPU 占用不超过 CPU_MAX（默认 90%）。
+- 实时状态：有任务在跑时，全机 CPU 占用不超过 CPU_MAX（默认 90%）。
   什么都没在跑时不看 CPU：机器上其他程序的常驻占用不该让队列一直放不进。
   不用 1 分钟平均负载：macOS 上它把不可中断等待的进程也算进去，开一台模拟器、几个常驻 App
   就能在 CPU 空闲一半以上时到 100（2026-11-30 M1 Max 10 核实测），代表不了 CPU 忙不忙。
   配置里写了 load_max 时才额外检查负载，同样只在有任务在跑时检查。
+  不看内存压力：kern.memorystatus_vm_pressure_level 可以长时间停在 2（警告），这时 CPU 只有 22%、
+  队列里什么都没在跑，任务也排了 5 分钟以上放不进（2026-12-01 实测）。
 - 两个都满足才放行；排队严格按先来后到，priority 命令可把一个任务挪到下一位。
 - 上限、每类任务的权重、额外算重任务的脚本，都可以在 ~/.config/buildq/config.json 里改。
 
@@ -43,7 +45,6 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-PRESSURE_MAX = 1          # kern.memorystatus_vm_pressure_level：1 正常，2 警告，4 严重
 HEARTBEAT_TTL = 120       # 排队任务多久没心跳就作废（等待进程已经不在）
 RESERVE_TTL = 180         # MCP 任务轮到后，多久内必须重新发起调用
 MCP_RECLAIM_AFTER = 40 * 60   # MCP 名额占用超过这么久且会话进程已不在，自动收回
@@ -860,25 +861,14 @@ def cpu_busy():
         return None
 
 
-def mem_pressure():
-    try:
-        out = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"],
-                             capture_output=True, text=True, timeout=5).stdout.strip()
-        return int(out)
-    except Exception:
-        return 1
-
-
-# 测试用：BUILDQ_TEST_LOAD 固定负载值、BUILDQ_TEST_CPU 固定 CPU 占用（默认 0），同时视内存压力为正常；
+# 测试用：BUILDQ_TEST_LOAD 固定负载值、BUILDQ_TEST_CPU 固定 CPU 占用（默认 0）；
 # BUILDQ_POLL 改轮询间隔
 if os.environ.get("BUILDQ_TEST_LOAD"):
     LOAD_FN = lambda: float(os.environ["BUILDQ_TEST_LOAD"])  # noqa: E731
     CPU_FN = lambda: float(os.environ.get("BUILDQ_TEST_CPU") or 0)  # noqa: E731
-    PRESSURE_FN = lambda: 1  # noqa: E731
 else:
     LOAD_FN = load1
     CPU_FN = cpu_busy
-    PRESSURE_FN = mem_pressure
 if os.environ.get("BUILDQ_POLL"):
     POLL_INTERVAL = float(os.environ["BUILDQ_POLL"])
 # 测试用：子进程启动后、登记进程组号前停这么多秒，用来复现这段时间里包装进程被杀
@@ -945,9 +935,6 @@ def head_blocker(db, weight):
     # 什么都没在跑时不看权重：小核数机器上 CAP 可能比一次全量编译的权重还小
     if used > 0 and used + weight > CAP:
         return "权重已用 %d/%d，本任务需要 %d" % (used, CAP, weight)
-    pr = PRESSURE_FN()
-    if pr > PRESSURE_MAX:
-        return "内存压力 %d，高于正常" % pr
     # 什么都没在跑时不看 CPU 和负载：其他程序的常驻占用不能让队列一直放不进
     if used == 0:
         return None
@@ -1383,8 +1370,8 @@ def cmd_status(_argv):
         used = active_weight(db)
     cpu = CPU_FN()
     load_part = ("  1 分钟负载 %.1f（上限 %g）" % (LOAD_FN(), LOAD_MAX)) if LOAD_MAX is not None else ""
-    print("权重 %d/%d  CPU 占用 %s（有任务在跑时上限 %g%%）%s  内存压力 %d（1 为正常）"
-          % (used, CAP, "取不到" if cpu is None else "%.0f%%" % cpu, CPU_MAX, load_part, PRESSURE_FN()))
+    print("权重 %d/%d  CPU 占用 %s（有任务在跑时上限 %g%%）%s"
+          % (used, CAP, "取不到" if cpu is None else "%.0f%%" % cpu, CPU_MAX, load_part))
     src = config_path() if os.path.exists(config_path()) else "无配置文件，按 %d 核的默认值" % (os.cpu_count() or 4)
     print("配置：%s" % src)
     if CONFIG_ERROR:
